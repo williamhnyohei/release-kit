@@ -168,12 +168,14 @@ jobs:
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
+          # A pull request can retain an older base SHA after trunk advances.
+          base=$(gh api "$repo/git/ref/heads/$DEFAULT_BRANCH" --jq '.object.sha')
           prs=$(gh api --paginate -X GET "$repo/pulls" \
             -f state=open -f base="$DEFAULT_BRANCH" -F per_page=100 \
-            --jq '.[] | select(.draft == false and .auto_merge != null) | [.number, .head.sha, .base.sha] | @tsv')
+            --jq '.[] | select(.draft == false and .auto_merge != null) | [.number, .head.sha] | @tsv')
 
           failed=0
-          while IFS=$'\t' read -r n head base; do
+          while IFS=$'\t' read -r n head; do
             [[ -n "$n" ]] || continue
             if ! behind=$(gh api "$repo/compare/$base...$head" --jq '.behind_by'); then
               echo "::error::Could not compare PR #$n with trunk"

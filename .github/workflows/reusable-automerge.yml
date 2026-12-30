@@ -22,8 +22,7 @@ on:
         default: true
       refresh_open_prs:
         description: >
-          After any merge into the default branch, update-branch + re-enable
-          auto-merge on every other open PR (needed under strict up-to-date)
+          Update non-draft PRs with auto-merge enabled when trunk advances.
         type: boolean
         required: false
         default: true
@@ -162,26 +161,29 @@ jobs:
       github.event.pull_request.base.ref == inputs.default_branch
     runs-on: ubuntu-latest
     steps:
-      - name: Update-branch + re-enable auto-merge on open PRs
+      - name: Refresh PRs already queued for auto-merge
         env:
           GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
-          MERGED_PR: ${{ github.event.pull_request.number }}
           DEFAULT_BRANCH: ${{ inputs.default_branch }}
-          ASSIGNEE: ${{ inputs.assignee }}
         run: |
           set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          prs=$(gh api --paginate -X GET "$repo/pulls" \
+            -f state=open -f base="$DEFAULT_BRANCH" -F per_page=100 \
+            --jq '.[] | select(.draft == false and .auto_merge != null) | [.number, .head.sha, .base.sha] | @tsv')
 
-          while IFS=$'\t' read -r n head draft; do
-            [[ "$draft" == "true" ]] && continue
-            [[ "$n" == "$MERGED_PR" ]] && continue
-
-            echo "Refreshing #$n ($head)"
-            # 202 = merge commit queued; 422 = already up to date / conflict / not allowed
-            gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$n/update-branch" || true
-            gh pr edit "$n" --repo "$GITHUB_REPOSITORY" --add-assignee "$ASSIGNEE" || true
-            gh pr merge "$n" --repo "$GITHUB_REPOSITORY" --auto --squash || true
-          done < <(
-            gh pr list --repo "$GITHUB_REPOSITORY" --state open --base "$DEFAULT_BRANCH" \
-              --json number,headRefName,isDraft \
-              --jq '.[] | [.number, .headRefName, (.isDraft|tostring)] | @tsv'
-          )
+          failed=0
+          while IFS=$'\t' read -r n head base; do
+            [[ -n "$n" ]] || continue
+            if ! behind=$(gh api "$repo/compare/$base...$head" --jq '.behind_by'); then
+              echo "::error::Could not compare PR #$n with trunk"
+              failed=1
+              continue
+            fi
+            [[ "$behind" != 0 ]] || continue
+            if ! gh api -X PUT "$repo/pulls/$n/update-branch" -f expected_head_sha="$head"; then
+              echo "::error::Could not update PR #$n"
+              failed=1
+            fi
+          done <<< "$prs"
+          exit "$failed"

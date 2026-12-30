@@ -20,6 +20,12 @@ on:
         type: boolean
         required: false
         default: true
+      refresh_open_prs:
+        description: >
+          Update non-draft PRs with auto-merge enabled when trunk advances.
+        type: boolean
+        required: false
+        default: true
     secrets:
       AUTO_MERGE_TOKEN:
         required: true
@@ -143,3 +149,43 @@ jobs:
             gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/update-branch" || true
             gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto --squash
           done
+
+  # Keep independent (and already-retargeted) PRs mergeable when the default
+  # branch requires "must be up to date". Runs after every merge into trunk.
+  refresh-open-prs:
+    name: Refresh open PRs after trunk moves
+    if: >
+      inputs.refresh_open_prs &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == inputs.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refresh PRs already queued for auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
+          DEFAULT_BRANCH: ${{ inputs.default_branch }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          # A pull request can retain an older base SHA after trunk advances.
+          base=$(gh api "$repo/git/ref/heads/$DEFAULT_BRANCH" --jq '.object.sha')
+          prs=$(gh api --paginate -X GET "$repo/pulls" \
+            -f state=open -f base="$DEFAULT_BRANCH" -F per_page=100 \
+            --jq '.[] | select(.draft == false and .auto_merge != null) | [.number, .head.sha] | @tsv')
+
+          failed=0
+          while IFS=$'\t' read -r n head; do
+            [[ -n "$n" ]] || continue
+            if ! behind=$(gh api "$repo/compare/$base...$head" --jq '.behind_by'); then
+              echo "::error::Could not compare PR #$n with trunk"
+              failed=1
+              continue
+            fi
+            [[ "$behind" != 0 ]] || continue
+            if ! gh api -X PUT "$repo/pulls/$n/update-branch" -f expected_head_sha="$head"; then
+              echo "::error::Could not update PR #$n"
+              failed=1
+            fi
+          done <<< "$prs"
+          exit "$failed"

@@ -17,4 +17,4 @@ If Actions also runs `label-pr`, it only fills a missing `release:*` label. **A 
 
 ## After merge
 
-Actions auto-merge (user PAT), create `vX.Y.Z` from the label, and optionally dispatch a release workflow. Stacked PRs are promoted automatically.
+Actions auto-merge (user PAT), create `vX.Y.Z` from the label, and optionally dispatch a release workflow. After a merge, Actions refreshes non-draft PRs with auto-merge enabled. Stacked PRs are promoted automatically.
